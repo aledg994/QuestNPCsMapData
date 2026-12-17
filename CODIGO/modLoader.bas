@@ -54,7 +54,7 @@ End Type
 Private Type t_MapHeader
 
     NumeroBloqueados As Long
-    NumeroLayers(1 To 4) As Long
+    NumeroLayers(1 To 5) As Long
     NumeroTriggers As Long
     NumeroLuces As Long
     NumeroParticulas As Long
@@ -182,6 +182,13 @@ End Type
 Public MapHasNPC() As Boolean
 Public NumMaps As Long
 Public Const MAX_QUESTNPCS_VISIBLE As Long = 220
+
+Private Const MAP_LAYER_COUNT As Long = 5
+Private Const LEGACY_MAP_LAYER_COUNT As Long = 4
+Private Const NEW_LAYER_INDEX As Long = 3
+Private Const CSM_FIVE_LAYER_SIGNATURE As Long = &H324C3557
+Private Const MAP_FILE_PREFIX As String = "Mapa"
+Private Const MAP_FILE_EXTENSION As String = ".csm"
 '''''''''''''''''''''''''''''''''''''''''''''''
 
 Private FileOutputPath As String
@@ -200,7 +207,8 @@ Sub Main()
     Set LeerNPCs = New clsIniManager
     Call LeerNPCs.Initialize(DatPath & "NPCs.dat")
     
-    NumMaps = 754 ' test
+    NumMaps = GetMaxMapNumber(MapPath)
+    If NumMaps < 1 Then End
     
     'ReDim ListNPCMapData(1 To NumMaps) As Variant
     ReDim ListNPCMapData(1 To NumMaps, 1 To MAX_QUESTNPCS_VISIBLE) As t_QuestNPCMapData
@@ -253,10 +261,8 @@ Public Sub CargarMapaFormatoCSM(ByVal map As Long, ByVal MAPFl As String)
         Dim fh           As Integer
         Dim MH           As t_MapHeader
         Dim Blqs()       As t_DatosBloqueados
-        Dim L1()         As t_DatosGrh
-        Dim L2()         As t_DatosGrh
-        Dim L3()         As t_DatosGrh
-        Dim L4()         As t_DatosGrh
+        Dim layerGrh()   As t_DatosGrh
+        Dim layerIndex   As Long
         Dim Triggers()   As t_DatosTrigger
         Dim Luces()      As t_DatosLuces
         Dim Particulas() As t_DatosParticulas
@@ -288,13 +294,12 @@ Public Sub CargarMapaFormatoCSM(ByVal map As Long, ByVal MAPFl As String)
 108     fh = FreeFile
 110     Open MAPFl For Binary As fh
     
-        ' Skip W5L2 signature (4 bytes) if present - new signed CSM format
         Get #fh, , sig
-        If sig <> &H324C3557 Then  ' Not 'W5L2' signature
-            Seek #fh, 1             '  Old format: rewind to byte 0
+        If sig = CSM_FIVE_LAYER_SIGNATURE Then
+112         Get #fh, , MH
+        Else
+            Call ReadLegacyHeader(fh, sig, MH)
         End If
-    
-112     Get #fh, , MH
 114     Get #fh, , MapSize
 116     Get #fh, , MapDat
         
@@ -308,27 +313,13 @@ Public Sub CargarMapaFormatoCSM(ByVal map As Long, ByVal MAPFl As String)
 124             Get #fh, , Blqs
             End If
         
-            'Cargamos Layer 1
-132         If .NumeroLayers(1) > 0 Then
-134             ReDim L1(1 To .NumeroLayers(1))
-136             Get #fh, , L1
-            End If
-        
-            'Cargamos Layer 2
-152         If .NumeroLayers(2) > 0 Then
-154             ReDim L2(1 To .NumeroLayers(2))
-156             Get #fh, , L2
-            End If
-                
-170         If .NumeroLayers(3) > 0 Then
-172             ReDim L3(1 To .NumeroLayers(3))
-174             Get #fh, , L3
-            End If
-        
-190         If .NumeroLayers(4) > 0 Then
-192             ReDim L4(1 To .NumeroLayers(4))
-194             Get #fh, , L4
-            End If
+            'Cargamos las capas de graficos (solo para avanzar el puntero)
+132         For layerIndex = 1 To MAP_LAYER_COUNT
+134             If .NumeroLayers(layerIndex) > 0 Then
+136                 ReDim layerGrh(1 To .NumeroLayers(layerIndex))
+152                 Get #fh, , layerGrh
+                End If
+154         Next layerIndex
 
 202         If .NumeroTriggers > 0 Then
 204             ReDim Triggers(1 To .NumeroTriggers)
@@ -357,6 +348,10 @@ Public Sub CargarMapaFormatoCSM(ByVal map As Long, ByVal MAPFl As String)
                 Dim QuestNpcCount As Long
                 QuestNpcCount = 1
 282             For i = 1 To .NumeroNPCs
+                    If QuestNpcCount > MAX_QUESTNPCS_VISIBLE Then
+                        Debug.Print "Mapa " & map & ": se supero el maximo de " & MAX_QUESTNPCS_VISIBLE & " NPCs visibles."
+                        Exit For
+                    End If
 284                 NumNpc = NPCs(i).NpcIndex
 286                 If NumNpc > 0 Then
 288                     If Val(GetNPCData(NumNpc, "NumQuest")) > 0 Then
@@ -428,3 +423,64 @@ Public Function GetNPCData(ByVal Number As Long, ByVal Parameter As String) As S
     GetNPCData = Leer.GetValue("NPC" & Number, Parameter)
     
 End Function
+
+Private Function GetMaxMapNumber(ByVal mapFolder As String) As Long
+
+    On Error GoTo GetMaxMapNumber_Err
+
+    Dim fileName     As String
+    Dim numberText   As String
+    Dim mapNumber    As Long
+    Dim maxMapNumber As Long
+
+    fileName = Dir$(mapFolder & MAP_FILE_PREFIX & "*" & MAP_FILE_EXTENSION)
+
+    Do While LenB(fileName) <> 0
+        numberText = mid$(fileName, Len(MAP_FILE_PREFIX) + 1, Len(fileName) - Len(MAP_FILE_PREFIX) - Len(MAP_FILE_EXTENSION))
+
+        If IsNumeric(numberText) Then
+            mapNumber = CLng(numberText)
+            If mapNumber > maxMapNumber Then maxMapNumber = mapNumber
+        End If
+
+        fileName = Dir$()
+    Loop
+
+    GetMaxMapNumber = maxMapNumber
+    Exit Function
+
+GetMaxMapNumber_Err:
+    Debug.Print "Error GetMaxMapNumber: " & Err.Description
+    GetMaxMapNumber = 0
+
+End Function
+
+Private Sub ReadLegacyHeader(ByVal fh As Integer, ByVal blockedCount As Long, ByRef header As t_MapHeader)
+
+    On Error GoTo ReadLegacyHeader_Err
+
+    Dim legacyLayer As Long
+
+    header.NumeroBloqueados = blockedCount
+    header.NumeroLayers(NEW_LAYER_INDEX) = 0
+
+    For legacyLayer = 1 To LEGACY_MAP_LAYER_COUNT
+        If legacyLayer < NEW_LAYER_INDEX Then
+            Get #fh, , header.NumeroLayers(legacyLayer)
+        Else
+            Get #fh, , header.NumeroLayers(legacyLayer + 1)
+        End If
+    Next legacyLayer
+
+    Get #fh, , header.NumeroTriggers
+    Get #fh, , header.NumeroLuces
+    Get #fh, , header.NumeroParticulas
+    Get #fh, , header.NumeroNPCs
+    Get #fh, , header.NumeroOBJs
+    Get #fh, , header.NumeroTE
+    Exit Sub
+
+ReadLegacyHeader_Err:
+    Debug.Print "Error ReadLegacyHeader: " & Err.Description
+
+End Sub
